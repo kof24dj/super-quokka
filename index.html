@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>Hero Jump: Final Fix</title>
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #222;
+            overflow: hidden;
+            font-family: 'Segoe UI', sans-serif;
+        }
+        canvas {
+            /* 如果圖片讀取失敗，顯示預設藍天 */
+            background: linear-gradient(#87CEEB, #E0F6FF);
+            border: 4px solid #fff;
+            box-shadow: 0 0 30px rgba(0,0,0,0.6);
+            image-rendering: pixelated;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.6);
+            color: white;
+            padding: 15px;
+            border-radius: 10px;
+            font-size: 20px;
+            pointer-events: none;
+            border: 2px solid white;
+        }
+        #message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #FFD700;
+            font-size: 60px;
+            font-weight: 900;
+            text-shadow: 4px 4px 0 #000;
+            -webkit-text-stroke: 2px black;
+            display: none;
+            text-align: center;
+            z-index: 10;
+        }
+        #assets { display: none; }
+    </style>
+</head>
+<body>
+
+<div id="assets">
+    <img id="img_bg" src="bp.png">
+    
+    <img id="img_hero" src="hero.png">
+    <img id="img_hero_big" src="hero_big.png">
+    <img id="img_enemy1" src="enemy1.png">
+    <img id="img_enemy2" src="enemy2.png">
+    <img id="img_enemy3" src="enemy3.png">
+    <img id="img_enemy4" src="enemy4.png">
+    <img id="img_boss" src="boss.png">
+    <img id="img_item" src="item.png">
+    
+    <img id="img_platform" src="platform.png">
+</div>
+
+<div id="ui">
+    💀 殺敵: <span id="score">0</span><br>
+    ❤️ 狀態: <span id="status" style="color:#00BFFF">普通</span>
+</div>
+<div id="message"></div>
+
+<canvas id="gameCanvas" width="900" height="500"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// 全域變數
+let gameFrame = 0;
+let score = 0;
+let gameOver = false;
+let victory = false;
+
+// 地形數據
+const groundY = canvas.height - 40;
+const platforms = [
+    { x: 100, y: 350, w: 200, h: 40 },
+    { x: 500, y: 200, w: 250, h: 40 }
+];
+
+// 輸入監聽
+const keys = { right: false, left: false, up: false };
+document.addEventListener('keydown', (e) => {
+    if (e.code === 'ArrowRight') keys.right = true;
+    if (e.code === 'ArrowLeft') keys.left = true;
+    if (e.code === 'Space' || e.code === 'ArrowUp') keys.up = true;
+    if ((gameOver || victory) && e.code === 'Enter') location.reload();
+});
+document.addEventListener('keyup', (e) => {
+    if (e.code === 'ArrowRight') keys.right = false;
+    if (e.code === 'ArrowLeft') keys.left = false;
+    if (e.code === 'Space' || e.code === 'ArrowUp') keys.up = false;
+});
+
+/**
+ * [功能] 繪製背景 (保持比例填滿，不變形)
+ */
+function drawBackground() {
+    const img = document.getElementById('img_bg');
+    if (img.complete && img.naturalHeight !== 0) {
+        // 計算比例，模擬 CSS 的 object-fit: cover
+        const scale = Math.max(canvas.width / img.width, canvas.height / img.height);
+        const x = (canvas.width / 2) - (img.width / 2) * scale;
+        const y = (canvas.height / 2) - (img.height / 2) * scale;
+        ctx.drawImage(img, x, y, img.width * scale, img.height * scale);
+    }
+}
+
+/**
+ * [功能] 繪製平鋪材質 (Tiling)
+ */
+function drawTiledImage(imgId, x, y, w, h) {
+    const img = document.getElementById(imgId);
+    if (img.complete && img.naturalHeight !== 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, y, w, h);
+        ctx.clip();
+        const tileW = img.width;
+        const count = Math.ceil(w / tileW); 
+        for(let i=0; i<count; i++) {
+            ctx.drawImage(img, x + i * tileW, y, tileW, h);
+        }
+        ctx.restore();
+    } else {
+        ctx.fillStyle = '#8B4513';
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#4CBB17';
+        ctx.fillRect(x, y, w, 5);
+    }
+}
+
+function drawSprite(img, frameX, x, y, w, h, flipH = false) {
+    if (img.complete && img.naturalHeight !== 0) {
+        const spriteW = img.width / 4;
+        const spriteH = img.height;
+        ctx.save();
+        if (flipH) {
+            ctx.translate(x + w, y);
+            ctx.scale(-1, 1);
+            ctx.drawImage(img, frameX * spriteW, 0, spriteW, spriteH, 0, 0, w, h);
+        } else {
+            ctx.drawImage(img, frameX * spriteW, 0, spriteW, spriteH, x, y, w, h);
+        }
+        ctx.restore();
+    } else {
+        ctx.fillStyle = 'red';
+        ctx.fillRect(x, y, w, h);
+    }
+}
+
+class Projectile {
+    constructor(x, y, vx, vy, color, isBig = false) {
+        this.x = x; this.y = y; this.vx = vx; this.vy = vy;
+        this.color = color; this.radius = isBig ? 15 : 6;
+        this.markedForDeletion = false;
+    }
+    update() {
+        this.x += this.vx; this.y += this.vy;
+        if (this.x < 0 || this.x > canvas.width || this.y > canvas.height) this.markedForDeletion = true;
+    }
+    draw() {
+        ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.fillStyle = this.color; ctx.fill();
+        ctx.strokeStyle = 'white'; ctx.lineWidth = 2; ctx.stroke();
+    }
+}
+
+class Player {
+    constructor() {
+        this.width = 36; this.height = 56;
+        this.x = 50; this.y = 300; this.vy = 0;
+        this.speed = 6; this.weight = 0.8;
+        this.grounded = false;
+        this.isBig = false;
+        this.invincible = false;
+        this.facingRight = true;
+        this.frameX = 0;
+        this.growingTimer = 0;
+    }
+
+    update() {
+        if (gameFrame % 8 === 0) {
+            if (keys.right || keys.left) this.frameX = (this.frameX < 3) ? this.frameX + 1 : 0;
+            else this.frameX = 0;
+        }
+
+        if (keys.right) { this.x += this.speed; this.facingRight = true; }
+        if (keys.left) { this.x -= this.speed; this.facingRight = false; }
+
+        if (keys.up && this.grounded) { this.vy -= 18; this.grounded = false; }
+        
+        this.y += this.vy;
+        if (!this.grounded) this.vy += this.weight;
+
+        this.grounded = false;
+        if (this.y + this.height >= groundY) { this.y = groundY - this.height; this.vy = 0; this.grounded = true; }
+        
+        if (this.vy >= 0) {
+            platforms.forEach(p => {
+                if (this.y + this.height >= p.y && this.y + this.height <= p.y + p.h + this.vy &&
+                    this.x + this.width > p.x && this.x < p.x + p.w) {
+                    this.y = p.y - this.height; this.vy = 0; this.grounded = true;
+                }
+            });
+        }
+        
+        if (this.x < 0) this.x = 0;
+        if (this.x > canvas.width - this.width) this.x = canvas.width - this.width;
+    }
+
+    draw() {
+        if (this.invincible) ctx.globalAlpha = 0.5;
+
+        if (this.growingTimer > 0) {
+            this.growingTimer--;
+            if (Math.floor(this.growingTimer / 5) % 2 === 0) {
+                 ctx.filter = 'brightness(180%) sepia(100%) saturate(300%) hue-rotate(-15deg)';
+            }
+        }
+        
+        let imgId = this.isBig ? 'img_hero_big' : 'img_hero';
+        let img = document.getElementById(imgId);
+        ctx.fillStyle = this.isBig ? '#FF4500' : '#0000FF'; 
+        
+        drawSprite(img, this.frameX, this.x, this.y, this.width, this.height, !this.facingRight);
+
+        ctx.filter = 'none';
+        ctx.globalAlpha = 1.0;
+    }
+
+    grow() {
+        if (!this.isBig) {
+            this.isBig = true;
+            this.width = 54; this.height = 84;
+            this.y -= 28;
+            this.growingTimer = 60; 
+            document.getElementById('status').innerText = "巨無霸";
+            document.getElementById('status').style.color = "red";
+        }
+    }
+
+    shrink() {
+        this.isBig = false;
+        this.width = 36; this.height = 56;
+        this.invincible = true;
+        document.getElementById('status').innerText = "普通";
+        document.getElementById('status').style.color = "#00BFFF";
+        setTimeout(() => this.invincible = false, 1500);
+    }
+}
+
+class Enemy {
+    constructor(type, spawnY) {
+        this.type = type; 
+        this.width = 40; this.height = 40;
+        this.x = canvas.width + Math.random() * 100;
+        this.y = spawnY - this.height;
+        this.speed = Math.random() * 2 + 1.5;
+        this.markedForDeletion = false;
+        this.frameX = 0; this.vy = 0;
+        this.isDead = false;
+        
+        if (this.type === 1) { this.img = document.getElementById('img_enemy1'); this.color = '#B22222'; } 
+        else if (this.type === 2) { this.img = document.getElementById('img_enemy2'); this.color = '#228B22'; } 
+        else if (this.type === 3) { this.img = document.getElementById('img_enemy3'); this.color = '#9932CC'; this.y = Math.random() * (canvas.height - 250) + 50; this.angle = 0; this.speed = 3; } 
+        else if (this.type === 4) { this.img = document.getElementById('img_enemy4'); this.color = '#00CED1'; this.shootTimer = 0; }
+    }
+
+    update() {
+        if (this.isDead) {
+            this.vy += 0.5;
+            this.y += this.vy;
+            if (this.y > canvas.height + this.height) this.markedForDeletion = true;
+            return;
+        }
+
+        if (gameFrame % 10 === 0) this.frameX = (this.frameX < 3) ? this.frameX + 1 : 0;
+        this.x -= this.speed;
+
+        if (this.type === 3) { this.angle += 0.1; this.y += Math.sin(this.angle) * 2; } 
+        else if (this.type === 2) { 
+            let onGround = false;
+            if (this.y + this.height >= groundY) { this.y = groundY - this.height; onGround = true; }
+            platforms.forEach(p => { if (this.y + this.height >= p.y && this.y + this.height <= p.y + 10 && this.x + this.width > p.x && this.x < p.x + p.w) { this.y = p.y - this.height; onGround = true; } });
+            if (onGround) this.vy = -10;
+            this.vy += 0.5; this.y += this.vy;
+        } 
+        else if (this.type === 4) {
+            let onSurface = false;
+            if (this.y + this.height >= groundY) { this.y = groundY - this.height; onSurface = true; }
+            platforms.forEach(p => { if (this.y + this.height >= p.y && this.y + this.height <= p.y + 10 && this.x + this.width > p.x && this.x < p.x + p.w) { this.y = p.y - this.height; onSurface = true; } });
+            if (!onSurface && this.y < groundY - this.height) this.y += 5;
+            this.shootTimer++;
+            if (this.shootTimer > 120) { enemyProjectiles.push(new Projectile(this.x, this.y + 20, -6, 0, this.color)); this.shootTimer = 0; }
+        }
+        if (this.x < -50) this.markedForDeletion = true;
+    }
+
+    draw() {
+        ctx.fillStyle = this.color;
+        if (this.isDead) {
+            ctx.save();
+            ctx.translate(this.x + this.width/2, this.y + this.height/2);
+            ctx.scale(1, -1); 
+            ctx.translate(-(this.x + this.width/2), -(this.y + this.height/2));
+            drawSprite(this.img, this.frameX, this.x, this.y, this.width, this.height, false);
+            ctx.restore();
+        } else {
+            drawSprite(this.img, this.frameX, this.x, this.y, this.width, this.height, false);
+        }
+    }
+}
+
+class Boss {
+    constructor() {
+        this.width = 120; this.height = 120;
+        this.x = canvas.width - 200; this.y = groundY - 150;
+        this.hp = 5; this.speed = 2; this.color = '#4B0082';
+        this.invincible = false; this.shootTimer = 0; this.angle = 0; this.frameX = 0;
+        this.img = document.getElementById('img_boss');
+    }
+    update() {
+        if (gameFrame % 15 === 0) this.frameX = (this.frameX < 3) ? this.frameX + 1 : 0;
+        this.angle += 0.04;
+        this.y = (groundY - 200) + Math.sin(this.angle) * 80;
+        this.x += Math.cos(this.angle * 0.5) * 2;
+        this.shootTimer++;
+        if (this.shootTimer > 90) {
+            let dx = player.x - this.x; let dy = player.y - this.y;
+            let angle = Math.atan2(dy, dx); let speed = 7;
+            enemyProjectiles.push(new Projectile(this.x, this.y + this.height/2, Math.cos(angle) * speed, Math.sin(angle) * speed, 'orange', true));
+            this.shootTimer = 0;
+        }
+    }
+    draw() {
+        if (this.invincible) ctx.globalAlpha = 0.5;
+        ctx.fillStyle = this.color;
+        drawSprite(this.img, this.frameX, this.x, this.y, this.width, this.height, false);
+        ctx.globalAlpha = 1.0;
+        ctx.fillStyle = 'red'; ctx.fillRect(this.x, this.y - 30, this.width, 10);
+        ctx.fillStyle = '#00FF00'; ctx.fillRect(this.x, this.y - 30, (this.hp / 5) * this.width, 10);
+    }
+    takeDamage() {
+        if (this.invincible) return;
+        this.hp--; this.invincible = true;
+        setTimeout(() => this.invincible = false, 1000);
+        if (this.hp <= 0) { victory = true; showMessage("🏆 勝利！", "#FFD700"); }
+    }
+}
+
+class Item {
+    constructor() {
+        this.x = Math.random() * (canvas.width - 50); this.y = 0;
+        this.width = 30; this.height = 30; this.vy = 2;
+        this.markedForDeletion = false;
+        this.img = document.getElementById('img_item');
+    }
+    update() {
+        this.y += this.vy;
+        let landed = false;
+        if (this.y + this.height >= groundY) { this.y = groundY - this.height; landed = true; }
+        platforms.forEach(p => { if (this.y + this.height >= p.y && this.y + this.height <= p.y + 10 && this.x + this.width > p.x && this.x < p.x + p.w) { this.y = p.y - this.height; landed = true; } });
+        if (landed) this.vy = 0;
+    }
+    draw() {
+        if (this.img.complete && this.img.naturalHeight !== 0) { ctx.drawImage(this.img, this.x, this.y, this.width, this.height); } 
+        else { ctx.fillStyle = '#FFD700'; ctx.beginPath(); ctx.arc(this.x + 15, this.y + 15, 15, 0, Math.PI*2); ctx.fill(); ctx.fillStyle = 'black'; ctx.fillText("?", this.x+10, this.y+22); }
+    }
+}
+
+const player = new Player();
+const enemies = [];
+const enemyProjectiles = [];
+const items = [];
+let boss = null;
+let lastMilestone = 0;
+
+function spawnEnemies() {
+    if (boss) return;
+    if (gameFrame % 90 === 0) {
+        let type = Math.floor(Math.random() * 4) + 1;
+        let spawnLocations = [groundY, platforms[0].y, platforms[1].y];
+        let spawnY = spawnLocations[Math.floor(Math.random() * spawnLocations.length)];
+        enemies.push(new Enemy(type, spawnY));
+    }
+}
+
+function checkCollisions() {
+    enemies.forEach(enemy => {
+        if (!enemy.isDead && isColliding(player, enemy)) {
+            let isStomp = player.vy > 0 && (player.y + player.height) < (enemy.y + enemy.height * 0.8);
+            if (isStomp) {
+                enemy.isDead = true;
+                enemy.vy = -5;
+                player.vy = -12;
+                score++;
+                document.getElementById('score').innerText = score;
+                checkMilestones();
+            } else {
+                takeDamage();
+            }
+        }
+    });
+
+    enemyProjectiles.forEach(proj => {
+        if (proj.x > player.x && proj.x < player.x + player.width &&
+            proj.y > player.y && proj.y < player.y + player.height) {
+            takeDamage(); proj.markedForDeletion = true;
+        }
+    });
+
+    items.forEach(item => {
+        if (isColliding(player, item)) { player.grow(); item.markedForDeletion = true; }
+    });
+
+    if (boss && isColliding(player, boss)) {
+        if (player.vy > 0 && (player.y + player.height) < (boss.y + boss.height * 0.8)) {
+            boss.takeDamage(); player.vy = -15;
+        } else { if (!boss.invincible) takeDamage(); }
+    }
+}
+
+function takeDamage() {
+    if (player.invincible) return;
+    if (player.isBig) { player.shrink(); player.vy = -10; player.x -= 30; } 
+    else { gameOver = true; showMessage("💀 GAME OVER"); }
+}
+
+function isColliding(rect1, rect2) {
+    return (rect1.x < rect2.x + rect2.width && rect1.x + rect1.width > rect2.x &&
+            rect1.y < rect2.y + rect2.height && rect1.y + rect1.height > rect2.y);
+}
+
+function checkMilestones() {
+    if (score > 0 && score % 10 === 0 && score !== lastMilestone) { items.push(new Item()); lastMilestone = score; }
+    if (score === 50 && !boss) { boss = new Boss(); enemies.length = 0; enemyProjectiles.length = 0; showMessage("⚠️ BOSS 降臨", "#FF4500", 3000); }
+}
+
+function showMessage(text, color = "white", duration = 0) {
+    const msgEl = document.getElementById('message');
+    msgEl.innerText = text; msgEl.style.color = color; msgEl.style.display = 'block';
+    if (duration > 0) setTimeout(() => msgEl.style.display = 'none', duration);
+}
+
+function animate() {
+    if (gameOver || victory) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // --- 1. 繪製背景 (修正：使用 Cover 模式保持比例) ---
+    drawBackground();
+
+    // --- 2. 繪製環境 ---
+    drawTiledImage('img_platform', 0, groundY, canvas.width, 40);
+    platforms.forEach(p => {
+        drawTiledImage('img_platform', p.x, p.y, p.w, p.h);
+    });
+
+    // --- 3. 繪製遊戲物件 ---
+    player.update(); player.draw();
+
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        enemies[i].update();
+        enemies[i].draw();
+        if (enemies[i].markedForDeletion) enemies.splice(i, 1);
+    }
+    
+    for (let i = enemyProjectiles.length - 1; i >= 0; i--) {
+        enemyProjectiles[i].update();
+        enemyProjectiles[i].draw();
+        if (enemyProjectiles[i].markedForDeletion) enemyProjectiles.splice(i, 1);
+    }
+
+    for (let i = items.length - 1; i >= 0; i--) {
+        items[i].update();
+        items[i].draw();
+        if (items[i].markedForDeletion) items.splice(i, 1);
+    }
+
+    if (boss) { boss.update(); boss.draw(); if(victory) boss = null; } else { spawnEnemies(); }
+
+    checkCollisions();
+    gameFrame++;
+    requestAnimationFrame(animate);
+}
+animate();
+</script>
+</body>
+</html>
